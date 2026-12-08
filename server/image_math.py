@@ -44,7 +44,6 @@ def sobel_detection(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarr
     grad_y = convolve2d(img_float, sobel_y, mode='same', boundary='symm')
 
     proc_matrix = np.sqrt(grad_x ** 2 + grad_y ** 2)
-    proc_matrix = np.clip(proc_matrix, 0, 255)
 
     if raw_float:
         return proc_matrix.astype(np.float32)
@@ -67,7 +66,6 @@ def gaussian_blur(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarray
     ], dtype=np.float64) / 256.0
 
     proc_matrix = convolve2d(img_matrix.astype(np.float64), gaussian_kernel, mode='same', boundary='symm')
-    proc_matrix = np.clip(proc_matrix, 0, 255)
 
     if raw_float:
         return proc_matrix.astype(np.float32)
@@ -75,10 +73,8 @@ def gaussian_blur(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarray
     proc_matrix = np.clip(proc_matrix, 0, 255)
     return proc_matrix.astype(np.uint8)
 
-
-def canny_edge_detection(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarray:
-    blurred = gaussian_blur(img_matrix, True).astype(np.float64)
-
+def gradient_and_orient_calc(matrix : np.ndarray)-> tuple:
+    matrix = matrix.astype(np.float64)
     sobel_x = np.array([
         [-1, 0, 1],
         [-2, 0, 2],
@@ -90,12 +86,23 @@ def canny_edge_detection(img_matrix: np.ndarray, raw_float: bool = False) -> np.
         [1, 2, 1]
     ], dtype=np.float64)
 
-    grad_x = convolve2d(blurred, sobel_x, mode='same', boundary='symm')
-    grad_y = convolve2d(blurred, sobel_y, mode='same', boundary='symm')
+    grad_x = convolve2d(matrix, sobel_x, mode='same', boundary='symm')
+    grad_y = convolve2d(matrix, sobel_y, mode='same', boundary='symm')
 
     magnitude = np.sqrt(grad_x ** 2 + grad_y ** 2)
     angle = np.arctan2(grad_y, grad_x) * 180.0 / np.pi
     angle[angle < 0] += 180
+    angle[angle >= 180] = 0
+
+    return magnitude, angle
+
+def canny_edge_detection(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarray:
+    return canny_stage2_hysteresis(canny_stage1_nms(img_matrix), global_max=None, raw_float=raw_float)
+
+def canny_stage1_nms(img_matrix: np.ndarray) -> np.ndarray:
+    blurred = gaussian_blur(img_matrix, True).astype(np.float64)
+
+    magnitude, angle = gradient_and_orient_calc(blurred)
 
     Z = np.zeros(magnitude.shape, dtype=np.float32)
     rows, cols = magnitude.shape
@@ -122,40 +129,36 @@ def canny_edge_detection(img_matrix: np.ndarray, raw_float: bool = False) -> np.
             else:
                 Z[i, j] = 0.0
 
-    max_val = Z.max()
+    return Z.astype(np.float32)
+
+def canny_stage2_hysteresis(z: np.ndarray, global_max=None, raw_float=False) -> np.ndarray:
+    max_val = float(z.max()) if global_max is None else float(global_max)
+
     if max_val <= 0.0:
-        return np.zeros(img_matrix.shape, dtype=np.uint8)
+        return np.zeros(z.shape, dtype=np.float32 if raw_float else np.uint8)
 
     high_threshold = max_val * 0.15
     low_threshold = high_threshold * 0.05
 
-    res = np.zeros(Z.shape, dtype=np.int32)
-    weak = np.int32(75)
-    strong = np.int32(255)
+    strong_mask = z >= high_threshold
+    weak_mask = (z < high_threshold) & (z >= low_threshold)
 
-    strong_i, strong_j = np.where(Z >= high_threshold)
-    weak_i, weak_j = np.where((Z < high_threshold) & (Z >= low_threshold))
+    res = np.zeros(z.shape, dtype=np.uint8)
+    res[strong_mask] = 255
 
-    res[strong_i, strong_j] = strong
-    res[weak_i, weak_j] = weak
-
-    for i in range(1, rows - 1):
-        for j in range(1, cols - 1):
-            if res[i, j] == weak:
-                if (
-                    (res[i + 1, j - 1] == strong) or (res[i + 1, j] == strong) or (res[i + 1, j + 1] == strong) or
-                    (res[i, j - 1] == strong) or (res[i, j + 1] == strong) or
-                    (res[i - 1, j - 1] == strong) or (res[i - 1, j] == strong) or (res[i - 1, j + 1] == strong)
-                ):
-                    res[i, j] = strong
-                else:
-                    res[i, j] = 0
+    if z.shape[0] >= 3 and z.shape[1] >= 3:
+        has_strong_neighbor = (
+            strong_mask[:-2, :-2] | strong_mask[:-2, 1:-1] | strong_mask[:-2, 2:] |
+            strong_mask[1:-1, :-2] |                         strong_mask[1:-1, 2:] |
+            strong_mask[2:, :-2]  | strong_mask[2:, 1:-1]  | strong_mask[2:, 2:]
+        )
+        interior = res[1:-1, 1:-1]
+        interior[weak_mask[1:-1, 1:-1] & has_strong_neighbor] = 255
 
     if raw_float:
         return res.astype(np.float32)
 
-    res = np.clip(res, 0, 255)
-    return res.astype(np.uint8)
+    return res
 
 def image_sharpening(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarray:
     """
@@ -169,7 +172,6 @@ def image_sharpening(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndar
     ], dtype=np.float64)
 
     proc_matrix = convolve2d(img_matrix.astype(np.float64), sharpen_kernel, mode='same', boundary='symm')
-    proc_matrix = np.clip(proc_matrix, 0, 255)
 
     if raw_float:
         return proc_matrix.astype(np.float32)
@@ -194,7 +196,6 @@ def laplacian_enhancement(img_matrix: np.ndarray, raw_float: bool = False) -> np
     edges = convolve2d(img_float, laplace_kernel, mode='same', boundary='symm')
 
     proc_matrix = img_float - edges
-    proc_matrix = np.clip(proc_matrix, 0, 255)
 
     if raw_float:
         return proc_matrix.astype(np.float32)
@@ -216,7 +217,6 @@ def emboss_effect(img_matrix: np.ndarray, raw_float: bool = False) -> np.ndarray
 
     proc_matrix = convolve2d(img_matrix.astype(np.float64), emboss_kernel, mode='same', boundary='symm')
     proc_matrix = proc_matrix + 128.0
-    proc_matrix = np.clip(proc_matrix, 0, 255)
 
     if raw_float:
         return proc_matrix.astype(np.float32)
@@ -310,6 +310,12 @@ def original_normalized(img_matrix: np.ndarray, raw_float: bool = False) -> np.n
     if raw_float:
         return img_matrix.astype(np.float32) / 255.0
     return np.clip(img_matrix, 0, 255).astype(np.uint8)
+
+def apply_z_score_normalization(matrix: np.ndarray, global_mean: float, global_std: float) -> np.ndarray:
+    return (matrix.astype(np.float32) - global_mean) / (global_std + 1e-8)
+
+def apply_minmax_normalization(matrix: np.ndarray, global_min: float, global_max: float) -> np.ndarray:
+    return (matrix.astype(np.float32) - global_min) / (global_max - global_min + 1e-8)
 
 FILTER_REGISTRY = {
     "original":        {"func": original_normalized,     "radius": 0},

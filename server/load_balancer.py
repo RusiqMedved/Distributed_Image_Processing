@@ -16,6 +16,19 @@ class LoadBalancer:
         self.lock = asyncio.Lock()
         self.cur_index = 0
 
+    async def mark_unhealthy(self, worker: WorkerNode):
+        async with self.lock:
+            worker.is_healthy = False
+
+    async def mark_healthy(self, worker: WorkerNode):
+        async with self.lock:
+            worker.is_healthy = True
+
+    async def get_unhealthy_workers(self) -> List[WorkerNode]:
+        async with self.lock:
+            return [w for w in self.workers if not w.is_healthy]
+
+
     async def get_worker(self, strategy: str) -> WorkerNode:
         async with self.lock:
             healthy_workers = [w for w in self.workers if w.is_healthy]
@@ -35,11 +48,12 @@ class LoadBalancer:
             worker.active_connections += 1
             return worker
 
-    async def release_worker(self, worker : WorkerNode, measured_latency_ms : float):
+    async def release_worker(self, worker: WorkerNode, measured_latency_ms: float, succeeded: bool = True) -> None:
         async with self.lock:
-            worker.active_connections = max(0,worker.active_connections-1)
-            worker.total_processed +=1
-            worker.avg_latency_ms = (0.8 * worker.avg_latency_ms) + (0.2 * measured_latency_ms)
+            worker.active_connections = max(0, worker.active_connections - 1)
+            if succeeded:
+                worker.total_processed += 1
+                worker.avg_latency_ms = (0.8 * worker.avg_latency_ms) + (0.2 * measured_latency_ms)
 
 
 
