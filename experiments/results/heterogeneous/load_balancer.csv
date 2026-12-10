@@ -1,0 +1,4 @@
+strategy,wall_s,throughput_rps,mean_latency_s,p95_latency_s,errors,worker_distribution
+round_robin,59.2628,0.54,7.049,8.5203,0,"{""http://worker1:8000"": 32, ""http://worker2:8000"": 32, ""http://worker3:8000"": 32, ""http://worker4:8000"": 32}"
+least_connections,15.2761,2.095,1.5737,5.2932,0,"{""http://worker1:8000"": 40, ""http://worker2:8000"": 40, ""http://worker3:8000"": 39, ""http://worker4:8000"": 9}"
+weighted,6.9605,4.597,0.8399,1.0178,0,"{""http://worker1:8000"": 42, ""http://worker2:8000"": 43, ""http://worker3:8000"": 43, ""http://worker4:8000"": 0}"

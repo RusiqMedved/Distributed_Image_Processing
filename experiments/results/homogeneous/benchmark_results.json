@@ -1,0 +1,203 @@
+{
+  "meta": {
+    "base_url": "http://127.0.0.1:8000",
+    "image": "synthetic_2048x2048.jpg",
+    "image_kb": 1789.3,
+    "runs": 5,
+    "chunks": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "cluster_health_before": {
+      "status": "healthy",
+      "healthy_workers": 4,
+      "total_workers": 4
+    }
+  },
+  "speedup": {
+    "Harris Corner (Fast Path)": {
+      "alpha": 0.7736,
+      "serial_fraction": 0.2264,
+      "theoretical_max_speedup": 4.417,
+      "rows": [
+        {
+          "p": 1,
+          "mean_s": 1.1454,
+          "std_s": 0.0629,
+          "speedup": 1.0,
+          "efficiency": 1.0,
+          "amdahl_pred": 1.0
+        },
+        {
+          "p": 2,
+          "mean_s": 0.6496,
+          "std_s": 0.0421,
+          "speedup": 1.7631,
+          "efficiency": 0.8815,
+          "amdahl_pred": 1.6308
+        },
+        {
+          "p": 4,
+          "mean_s": 0.54,
+          "std_s": 0.0347,
+          "speedup": 2.1211,
+          "efficiency": 0.5303,
+          "amdahl_pred": 2.3822
+        },
+        {
+          "p": 8,
+          "mean_s": 0.3494,
+          "std_s": 0.0861,
+          "speedup": 3.2778,
+          "efficiency": 0.4097,
+          "amdahl_pred": 3.0952
+        }
+      ]
+    },
+    "Canny Edge (2-Phase MapReduce)": {
+      "alpha": 0.88,
+      "serial_fraction": 0.12,
+      "theoretical_max_speedup": 8.334,
+      "rows": [
+        {
+          "p": 1,
+          "mean_s": 1.1052,
+          "std_s": 0.0413,
+          "speedup": 1.0,
+          "efficiency": 1.0,
+          "amdahl_pred": 1.0
+        },
+        {
+          "p": 2,
+          "mean_s": 0.564,
+          "std_s": 0.018,
+          "speedup": 1.9597,
+          "efficiency": 0.9798,
+          "amdahl_pred": 1.7857
+        },
+        {
+          "p": 4,
+          "mean_s": 0.3722,
+          "std_s": 0.0188,
+          "speedup": 2.9697,
+          "efficiency": 0.7424,
+          "amdahl_pred": 2.9412
+        },
+        {
+          "p": 8,
+          "mean_s": 0.2887,
+          "std_s": 0.0188,
+          "speedup": 3.8285,
+          "efficiency": 0.4786,
+          "amdahl_pred": 4.3479
+        }
+      ]
+    },
+    "4-Channel ML Stack (/pipeline .npz)": {
+      "alpha": 0.3232,
+      "serial_fraction": 0.6768,
+      "theoretical_max_speedup": 1.477,
+      "rows": [
+        {
+          "p": 1,
+          "mean_s": 5.3486,
+          "std_s": 0.1882,
+          "speedup": 1.0,
+          "efficiency": 1.0,
+          "amdahl_pred": 1.0
+        },
+        {
+          "p": 2,
+          "mean_s": 4.5818,
+          "std_s": 0.213,
+          "speedup": 1.1674,
+          "efficiency": 0.5837,
+          "amdahl_pred": 1.1927
+        },
+        {
+          "p": 4,
+          "mean_s": 3.9928,
+          "std_s": 0.1945,
+          "speedup": 1.3395,
+          "efficiency": 0.3349,
+          "amdahl_pred": 1.3199
+        },
+        {
+          "p": 8,
+          "mean_s": 3.8314,
+          "std_s": 0.0656,
+          "speedup": 1.396,
+          "efficiency": 0.1745,
+          "amdahl_pred": 1.3942
+        }
+      ]
+    }
+  },
+  "endpoints": [
+    {
+      "label": "Fast Path: /process (sobel, jpeg)",
+      "endpoint": "/process",
+      "mean_s": 0.196,
+      "std_s": 0.0193,
+      "payload_kb": 1647.97
+    },
+    {
+      "label": "Fast Path: /process (sobel, npz float32)",
+      "endpoint": "/process",
+      "mean_s": 3.9834,
+      "std_s": 0.0573,
+      "payload_kb": 8750.65
+    },
+    {
+      "label": "2-Phase MapReduce: /process (sobel + z_score)",
+      "endpoint": "/process",
+      "mean_s": 4.016,
+      "std_s": 0.0537,
+      "payload_kb": 8816.2
+    },
+    {
+      "label": "2-Phase MapReduce: /process (canny, jpeg)",
+      "endpoint": "/process",
+      "mean_s": 0.3602,
+      "std_s": 0.0258,
+      "payload_kb": 2135.17
+    },
+    {
+      "label": "3-Phase MapReduce: /process (canny + z_score)",
+      "endpoint": "/process",
+      "mean_s": 0.8182,
+      "std_s": 0.0269,
+      "payload_kb": 539.76
+    },
+    {
+      "label": "Pipeline Sequential: gaussian->sobel (jpeg)",
+      "endpoint": "/pipeline",
+      "mean_s": 0.2452,
+      "std_s": 0.026,
+      "payload_kb": 833.55
+    },
+    {
+      "label": "Pipeline Stack: 4-ch ML Tensor (.npz)",
+      "endpoint": "/pipeline",
+      "mean_s": 3.9704,
+      "std_s": 0.123,
+      "payload_kb": 41246.26
+    },
+    {
+      "label": "Features: /extract-features (combined, npy)",
+      "endpoint": "/extract-features",
+      "mean_s": 0.0763,
+      "std_s": 0.0042,
+      "payload_kb": 9.25
+    },
+    {
+      "label": "Features: /extract-features (combined, json)",
+      "endpoint": "/extract-features",
+      "mean_s": 0.0763,
+      "std_s": 0.0105,
+      "payload_kb": 44.73
+    }
+  ]
+}

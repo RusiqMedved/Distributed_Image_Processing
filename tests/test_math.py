@@ -250,3 +250,75 @@ def test_features_zero_variance_safety_and_alignment_guard():
     with pytest.raises(ValueError):
         chunk_matrix_cell_aligned(unaligned, num_chunks=4, margin=1, unit_size=16)
 
+
+def test_harris_clips_negative_and_overflow_inputs_without_uint8_wraparound():
+    """
+    Verifies harris_corner_detection(..., raw_float=False) clips unclipped float32
+    inputs to [0, 255] before uint8 conversion instead of wrapping around.
+    """
+    neg_const = np.full((32, 32), -50.0, dtype=np.float32)
+    res_neg = harris_corner_detection(neg_const, raw_float=False)
+    assert res_neg.dtype == np.uint8
+    assert np.all(res_neg == 0)
+
+    overflow_const = np.full((32, 32), 300.0, dtype=np.float32)
+    res_overflow = harris_corner_detection(overflow_const, raw_float=False)
+    assert res_overflow.dtype == np.uint8
+    assert np.all(res_overflow == 255)
+
+    # Vertical step edge: Laplace produces +200 at col 15 and -200 at col 16,
+    # with zero vertical gradient (no corners -> R <= 0 everywhere).
+    step_edge = np.zeros((32, 32), dtype=np.uint8)
+    step_edge[:, 16:] = 200
+
+    res_pipe = run_seq_pipeline(step_edge, ["laplace", "harris"], final_raw_float=False)
+    assert res_pipe.dtype == np.uint8
+    assert np.all(res_pipe[:, 15] == 200)
+    assert np.all(res_pipe[:, 16] == 0)  # Would wrap to 56 without clipping
+
+def test_laplace_visual_preserves_negative_edges_while_raw_float_stays_signed():
+    step = np.zeros((16, 16), dtype=np.uint8)
+    step[:, 8:] = 200
+
+    raw = laplace_filter(step, raw_float=True)
+    assert raw[:, 7].max() > 0
+    assert raw[:, 8].min() < 0  # Signed second derivative preserved for ML
+
+    vis = laplace_filter(step, raw_float=False)
+    assert vis.dtype == np.uint8
+    assert np.all(vis[:, 7] == 200)
+    assert np.all(vis[:, 8] == 200)  # Negative side visible via abs()
+
+def test_chans_parallel_variance_resists_catastrophic_cancellation():
+    """High-offset float64 arrays (like Harris R or emboss) must match exact NumPy std."""
+    rng = np.random.default_rng(7)
+    arr = 1e9 + rng.normal(0.0, 2.5, size=(128, 128))
+    chunks = chunk_matrix_horizontally(arr, num_chunks=4, margin=2)
+    stats = [compute_chunk_stats(c, top, bot) for c, top, bot in chunks]
+    g = reduce_global_stats(stats)
+
+    assert np.isclose(g["global_mean"], np.mean(arr), rtol=1e-12)
+    assert np.isclose(g["global_std"], np.std(arr), rtol=1e-6)
+
+
+def test_flat_image_normalization_returns_exact_float32_zeros():
+    flat = np.full((32, 32), 100.0 / 255.0, dtype=np.float32)
+    mean = float(np.mean(flat, dtype=np.float64))
+
+    z = apply_z_score_normalization(flat, global_mean=mean, global_std=0.0)
+    mm = apply_minmax_normalization(flat, global_min=mean, global_max=mean)
+
+    assert z.dtype == np.float32 and np.all(z == 0.0)
+    assert mm.dtype == np.float32 and np.all(mm == 0.0)
+
+
+def test_analytical_kernel_ground_truth():
+    # Linear horizontal ramp I(y, x) = x -> interior Sobel Gx = 8.0, Gy = 0.0 -> mag = 8.0
+    ramp = np.tile(np.arange(32, dtype=np.float32), (32, 1))
+    sobel = sobel_detection(ramp, raw_float=True)
+    assert np.allclose(sobel[2:-2, 2:-2], 8.0, atol=1e-5)
+
+    # Constant surface -> Gaussian unchanged, Laplace identically 0
+    const = np.full((32, 32), 120.0, dtype=np.float32)
+    assert np.allclose(gaussian_blur(const, raw_float=True), 120.0, atol=1e-5)
+    assert np.allclose(laplace_filter(const, raw_float=True), 0.0, atol=1e-5)

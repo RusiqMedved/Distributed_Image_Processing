@@ -7,7 +7,7 @@ from server.image_math import (
 from server.processing import strip_chunk_margins
 
 def _signed_log1p(value: float) -> float:
-    """Compresses heavy-tailed energies while preserving sign (handles negative Harris R)."""
+    """Applies sign-preserving log1p compression to tame heavy-tailed energy features (e.g., Harris R, Laplacian variance)."""
     return float(np.sign(value) * np.log1p(abs(value)))
 
 
@@ -20,12 +20,8 @@ def compute_chunk_hog(
     num_bins: int = 9,
     precomputed_grad: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
-    """
-    Computes a HOG descriptor for a cell-aligned horizontal chunk.
+    """Extracts a vectorized, L2-normalized Histogram of Oriented Gradients descriptor over non-overlapping 2x2 cell blocks."""
 
-    Uses non-overlapping (block_size x block_size) cell blocks so each chunk's
-    L2 block normalization is self-contained with no cross-chunk boundary dependencies.
-    """
     if precomputed_grad is not None:
         magnitude, angle = precomputed_grad
     else:
@@ -84,6 +80,8 @@ def compute_chunk_stats_vector(
     corner_threshold: float = 1e6,
     precomputed_magnitude: np.ndarray | None = None,
 ) -> np.ndarray:
+    """Computes an 8-element intensity, gradient, Laplacian texture, and Harris corner summary vector for a chunk."""
+
     core = strip_chunk_margins(chunk, top_margin, bottom_margin).astype(np.float64)
     mean_int = np.mean(core)
     std_int = np.std(core)
@@ -136,6 +134,8 @@ def extract_chunk_features(
     bottom_margin: int,
     feature_type: str = "combined",
 ) -> np.ndarray:
+    """Dispatches chunk feature extraction for 'hog', 'stats', or 'combined' (reusing Sobel gradients in combined mode)."""
+
     if feature_type == "hog":
         return compute_chunk_hog(chunk, top_margin, bottom_margin)
     elif feature_type == "stats":

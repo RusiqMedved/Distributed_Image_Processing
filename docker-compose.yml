@@ -4,19 +4,33 @@ services:
     command: uvicorn server.gateway:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
+    environment:
+      WORKER_TIMEOUT_SECONDS: "20.0"
     depends_on:
-      - worker1
-      - worker2
-      - worker3
-      - worker4
+      worker1:
+        condition: service_healthy
+      worker2:
+        condition: service_healthy
+      worker3:
+        condition: service_healthy
+      worker4:
+        condition: service_healthy
 
   worker1: &worker_base
     build: .
     command: uvicorn server.worker:app --host 0.0.0.0 --port 8000
+    environment:
+      WORKER_PROCESSES: "2"
     deploy:
       resources:
         limits:
-          cpus: "1.0"
+          cpus: "2.0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
 
   worker2:
     <<: *worker_base
@@ -26,7 +40,3 @@ services:
 
   worker4:
     <<: *worker_base
-    deploy:
-      resources:
-        limits:
-          cpus: "0.2"

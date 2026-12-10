@@ -1,0 +1,12 @@
+services:
+  gateway:
+    environment:
+      WORKER_TIMEOUT_SECONDS: "30.0"
+
+  worker4:
+    environment:
+      WORKER_PROCESSES: "1"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"

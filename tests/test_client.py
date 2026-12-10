@@ -9,6 +9,7 @@ from client.client import (
     request_pipeline,
     request_features,
     extract_dataset_features,
+    request_process
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -159,3 +160,48 @@ def test_extract_dataset_features(mock_post, tmp_path):
     with np.load(out_npz) as archive:
         assert archive["X"].shape == (2, 8)
         assert archive["filenames"].tolist() == ["a_img.jpg", "b_img.png"]
+
+@patch("client.client.requests.Session.post")
+def test_request_process_npz_metadata_and_raw_bytes(mock_post, tmp_path):
+    # 1. NPZ response with unnormalized Canny metadata
+    expected_tensor = np.zeros((16, 16), dtype=np.float32)
+    npz_buf = io.BytesIO()
+    np.savez_compressed(
+        npz_buf,
+        tensor=expected_tensor,
+        filter_type=np.array("canny"),
+        normalize=np.array("none"),
+        nms_global_max=np.array(312.5, dtype=np.float64),
+    )
+    mock_post.return_value = _mock_response(npz_buf.getvalue(), 200)
+
+    out_npz = tmp_path / "canny.npz"
+    tensor, metadata = request_process(
+        TEST_IMG,
+        filter_type="canny",
+        normalize="none",
+        output_format="npz",
+        output_path=str(out_npz),
+    )
+
+    assert np.allclose(tensor, expected_tensor)
+    assert metadata["filter_type"] == "canny"
+    assert metadata["normalize"] == "none"
+    assert np.isclose(metadata["nms_global_max"], 312.5)
+    assert out_npz.exists()
+
+    # 2. JPEG raw bytes response
+    mock_post.return_value = _mock_response(b"jpeg_bytes", 200)
+    raw = request_process(TEST_IMG, filter_type="sobel", output_format="jpeg")
+    assert raw == b"jpeg_bytes"
+
+@patch("client.client.requests.Session.post")
+def test_send_image_fails_fast_when_output_dir_missing(mock_post, tmp_path):
+    bad_out = tmp_path / "does_not_exist" / "out.jpg"
+    ok = send_image(TEST_IMG, "sobel", str(bad_out))
+    assert ok is False
+    mock_post.assert_not_called()
+
+    with pytest.raises(FileNotFoundError):
+        send_image(TEST_IMG, "sobel", str(bad_out), raise_on_error=True)
+    mock_post.assert_not_called()

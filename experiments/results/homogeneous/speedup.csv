@@ -1,0 +1,13 @@
+workload,alpha,p,mean_s,std_s,speedup,efficiency,amdahl_pred
+Harris Corner (Fast Path),0.7736,1,1.1454,0.0629,1.0,1.0,1.0
+Harris Corner (Fast Path),0.7736,2,0.6496,0.0421,1.7631,0.8815,1.6308
+Harris Corner (Fast Path),0.7736,4,0.54,0.0347,2.1211,0.5303,2.3822
+Harris Corner (Fast Path),0.7736,8,0.3494,0.0861,3.2778,0.4097,3.0952
+Canny Edge (2-Phase MapReduce),0.88,1,1.1052,0.0413,1.0,1.0,1.0
+Canny Edge (2-Phase MapReduce),0.88,2,0.564,0.018,1.9597,0.9798,1.7857
+Canny Edge (2-Phase MapReduce),0.88,4,0.3722,0.0188,2.9697,0.7424,2.9412
+Canny Edge (2-Phase MapReduce),0.88,8,0.2887,0.0188,3.8285,0.4786,4.3479
+4-Channel ML Stack (/pipeline .npz),0.3232,1,5.3486,0.1882,1.0,1.0,1.0
+4-Channel ML Stack (/pipeline .npz),0.3232,2,4.5818,0.213,1.1674,0.5837,1.1927
+4-Channel ML Stack (/pipeline .npz),0.3232,4,3.9928,0.1945,1.3395,0.3349,1.3199
+4-Channel ML Stack (/pipeline .npz),0.3232,8,3.8314,0.0656,1.396,0.1745,1.3942

@@ -1,0 +1,63 @@
+{
+  "meta": {
+    "base_url": "http://127.0.0.1:8000",
+    "image": "synthetic_2048x2048.jpg",
+    "image_kb": 1789.3,
+    "runs": 5,
+    "chunks": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "cluster_health_before": {
+      "status": "healthy",
+      "healthy_workers": 4,
+      "total_workers": 4
+    }
+  },
+  "load_balancer": [
+    {
+      "strategy": "round_robin",
+      "wall_s": 59.2628,
+      "throughput_rps": 0.54,
+      "mean_latency_s": 7.049,
+      "p95_latency_s": 8.5203,
+      "errors": 0,
+      "worker_distribution": {
+        "http://worker1:8000": 32,
+        "http://worker2:8000": 32,
+        "http://worker3:8000": 32,
+        "http://worker4:8000": 32
+      }
+    },
+    {
+      "strategy": "least_connections",
+      "wall_s": 15.2761,
+      "throughput_rps": 2.095,
+      "mean_latency_s": 1.5737,
+      "p95_latency_s": 5.2932,
+      "errors": 0,
+      "worker_distribution": {
+        "http://worker1:8000": 40,
+        "http://worker2:8000": 40,
+        "http://worker3:8000": 39,
+        "http://worker4:8000": 9
+      }
+    },
+    {
+      "strategy": "weighted",
+      "wall_s": 6.9605,
+      "throughput_rps": 4.597,
+      "mean_latency_s": 0.8399,
+      "p95_latency_s": 1.0178,
+      "errors": 0,
+      "worker_distribution": {
+        "http://worker1:8000": 42,
+        "http://worker2:8000": 43,
+        "http://worker3:8000": 43,
+        "http://worker4:8000": 0
+      }
+    }
+  ]
+}

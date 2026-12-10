@@ -11,6 +11,7 @@ import server.gateway as gateway
 from server.gateway import app, MAX_FILE_SIZE
 from server.load_balancer import LoadBalancer
 from server.worker import app as worker_app
+import server.worker as worker_module
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 RES_DIR = os.path.join(BASE_DIR, "res")
@@ -138,8 +139,7 @@ def test_worker_mapreduce_cache_lifecycle():
         assert map_resp.status_code == 200
         stats = map_resp.json()
         assert stats["count"] == 1024
-        assert {"count", "sum", "sum_sq", "min", "max"} <= stats.keys()
-
+        assert {"count", "mean", "m2", "min", "max"} <= stats.keys()
         fin_resp = w_client.post(
             "/finalize-chunk",
             json={
@@ -290,16 +290,31 @@ def test_gateway_two_phase_mapreduce_sticky_routing(mock_post):
             resp.headers = {"X-Computation-Time-ms": "10.0"}
             resp.json.return_value = {
                 "count": rows * cols,
-                "sum": float(rows * cols * 50),
-                "sum_sq": float(rows * cols * 2600),
+                "mean": 50.0,
+                "m2": float(rows * cols * 100),
+                "min": 0.0,
+                "max": 255.0,
+            }
+            return resp
+
+        if url.endswith("/canny-hysteresis-chunk"):
+            # Must sticky-route Canny hysteresis to the exact worker cached in Phase 1
+            assert phase1_worker_by_chunk[chunk_id] == worker_base
+            assert kwargs["json"]["global_max"] == 255.0
+            resp.headers = {"X-Computation-Time-ms": "5.0"}
+            resp.json.return_value = resp.json.return_value = {
+                "count": 1000,
+                "mean": 25.5,
+                "m2": 5852250.0,
                 "min": 0.0,
                 "max": 255.0,
             }
             return resp
 
         if url.endswith("/finalize-chunk"):
-            # Must route Phase 2 to the exact worker cached in Phase 1
+            # Must sticky-route Phase 3 to the exact worker cached in Phase 1
             assert phase1_worker_by_chunk[chunk_id] == worker_base
+            assert headers.get("X-Skip-Canny") == "true"
             out = np.zeros((305, 900), dtype=np.float32)
             resp.content = out.tobytes()
             resp.headers = {
@@ -330,11 +345,66 @@ def test_gateway_two_phase_mapreduce_sticky_routing(mock_post):
 
     assert resp.status_code == 200
     assert len(phase1_worker_by_chunk) == 2
-    with np.load(io.BytesIO(resp.content)) as archive:
+    assert mock_post.call_count == 6  # 2 chunks x 3 phases (map -> hysteresis -> finalize)
+    with np.load(io.BytesIO(resp.content), allow_pickle=False) as archive:
         assert "tensor" in archive
-        assert "global_mean" in archive
-        assert "global_std" in archive
+        assert np.isclose(archive["global_mean"], 25.5)
+        assert np.isclose(archive["global_std"], 76.5)
 
+@patch("httpx.AsyncClient.post", new_callable=AsyncMock)
+def test_gateway_sobel_normalize_stays_two_phase(mock_post):
+    phase1_worker_by_chunk: dict[str, str] = {}
+
+    async def fake_post(url: str, *args, **kwargs):
+        headers = kwargs["headers"]
+        chunk_id = headers["X-Chunk-ID"]
+        worker_base = url.rsplit("/", 1)[0]
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+
+        if url.endswith("/map-chunk"):
+            phase1_worker_by_chunk[chunk_id] = worker_base
+            rows = int(headers["X-Row-Count"])
+            cols = int(headers["X-Col-Count"])
+            resp.headers = {"X-Computation-Time-ms": "10.0"}
+            resp.json.return_value = {"count": rows * cols, "mean": 50.0, "m2": float(rows * cols * 100), "min": 0.0, "max": 255.0}
+            return resp
+
+        if url.endswith("/finalize-chunk"):
+            assert phase1_worker_by_chunk[chunk_id] == worker_base
+            assert headers.get("X-Skip-Canny") == "false"
+            out = np.zeros((301, 900), dtype=np.float32)  # sobel radius = 1
+            resp.content = out.tobytes()
+            resp.headers = {
+                "X-Computation-Time-ms": "8.0",
+                "X-Row-Count": "301",
+                "X-Col-Count": "900",
+                "X-Dtype": "float32",
+            }
+            return resp
+
+        raise AssertionError(f"Unexpected endpoint: {url}")
+
+    mock_post.side_effect = fake_post
+
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp = live_client.post(
+                "/process",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={
+                    "filter_type": "sobel",
+                    "chunks": 2,
+                    "normalize": "z_score",
+                    "output_format": "npz",
+                    "lb_strategy": "round_robin",
+                },
+            )
+
+    assert resp.status_code == 200
+    assert mock_post.call_count == 4  # 2 chunks x 2 phases
 
 @patch("httpx.AsyncClient.post", new_callable=AsyncMock)
 def test_gateway_pipeline_npz_and_validation(mock_post):
@@ -453,3 +523,504 @@ def test_gateway_upload_size_limit_413():
                 data=form_data,
             )
             assert resp.status_code == 413
+
+# ---------------------------------------------------------------------------
+# 4. Regression Tests (Critical & High-Priority Bug Fixes)
+# ---------------------------------------------------------------------------
+
+def test_load_balancer_exclude_skips_overloaded_workers():
+    async def _run():
+        lb = LoadBalancer(["http://w1:8000", "http://w2:8000"])
+
+        # Exclude w1: least_connections must route to w2 even though w1 is healthy & idle
+        w1 = lb.workers[0]
+        picked = await lb.get_worker("least_connections", exclude={w1})
+        assert picked.url == "http://w2:8000"
+        await lb.release_worker(picked, 10.0, succeeded=True)
+
+        # If all healthy workers are excluded, fall back to healthy pool instead of failing
+        fallback = await lb.get_worker("least_connections", exclude=set(lb.workers))
+        assert fallback in lb.workers
+        await lb.release_worker(fallback, 10.0, succeeded=True)
+
+    asyncio.run(_run())
+
+
+def test_worker_payload_and_dimension_limits_413(monkeypatch):
+    with TestClient(worker_app) as w_client:
+        # 1. Dimensions exceeding MAX_CHUNK_DIM -> 413
+        resp_dim = w_client.post(
+            "/compute-chunk",
+            content=b"",
+            headers={
+                "X-Row-Count": str(worker_module.MAX_CHUNK_DIM + 1),
+                "X-Col-Count": "10",
+                "X-Dtype": "uint8",
+                "X-Filter": "sobel",
+            },
+        )
+        assert resp_dim.status_code == 413
+
+        # 2. Expected matrix byte size exceeding MAX_CHUNK_BYTES -> 413
+        monkeypatch.setattr(worker_module, "MAX_CHUNK_BYTES", 64)
+        resp_expected = w_client.post(
+            "/compute-chunk",
+            content=b"\x00" * 100,
+            headers={
+                "X-Row-Count": "10",
+                "X-Col-Count": "10",
+                "X-Dtype": "uint8",
+                "X-Filter": "sobel",
+            },
+        )
+        assert resp_expected.status_code == 413
+
+        # 3. Declared shape fits cap, but actual Content-Length exceeds cap -> 413
+        resp_cl = w_client.post(
+            "/compute-chunk",
+            content=b"\x00" * 100,
+            headers={
+                "X-Row-Count": "4",
+                "X-Col-Count": "4",
+                "X-Dtype": "uint8",
+                "X-Filter": "sobel",
+            },
+        )
+        assert resp_cl.status_code == 413
+
+        # 4. Chunked/streamed body without Content-Length exceeding cap -> 413
+        def _oversized_stream():
+            yield b"\x00" * 40
+            yield b"\x00" * 40
+
+        resp_stream = w_client.post(
+            "/compute-chunk",
+            content=_oversized_stream(),
+            headers={
+                "X-Row-Count": "4",
+                "X-Col-Count": "4",
+                "X-Dtype": "uint8",
+                "X-Filter": "sobel",
+            },
+        )
+        assert resp_stream.status_code == 413
+
+
+@patch("httpx.AsyncClient.post", new_callable=AsyncMock)
+def test_gateway_503_backpressure_reroutes_without_blacklisting(mock_post):
+    called_urls: list[str] = []
+    shapes_by_chunk: dict[str, tuple[int, int]] = {}
+
+    async def fake_post(url: str, *args, **kwargs):
+        called_urls.append(url)
+        headers = kwargs["headers"]
+        chunk_id = headers["X-Chunk-ID"]
+
+        # First worker returns 503 cache full; second worker succeeds
+        if url == "http://worker1:8000/map-chunk":
+            busy_resp = MagicMock()
+            busy_resp.status_code = 503
+            busy_resp.json.return_value = {"detail": "Worker cache full. Retry later."}
+            busy_resp.text = "Worker cache full. Retry later."
+            raise httpx.HTTPStatusError("503", request=MagicMock(), response=busy_resp)
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+
+        if url.endswith("/map-chunk"):
+            rows = int(headers["X-Row-Count"])
+            cols = int(headers["X-Col-Count"])
+            shapes_by_chunk[chunk_id] = (rows, cols)
+            resp.headers = {"X-Computation-Time-ms": "10.0"}
+            resp.json.return_value = {"count": rows * cols, "mean": 10.0, "m2": float(rows * cols * 25), "min": 0.0, "max": 255.0}
+            return resp
+
+        if url.endswith("/finalize-chunk"):
+            rows, cols = shapes_by_chunk[chunk_id]
+            out = np.zeros((rows, cols), dtype=np.float32)
+            resp.content = out.tobytes()
+            resp.headers = {
+                "X-Computation-Time-ms": "6.0",
+                "X-Row-Count": str(rows),
+                "X-Col-Count": str(cols),
+                "X-Dtype": "float32",
+            }
+            return resp
+
+        raise AssertionError(f"Unexpected endpoint: {url}")
+
+    mock_post.side_effect = fake_post
+
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp = live_client.post(
+                "/process",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={
+                    "filter_type": "sobel",
+                    "chunks": 1,
+                    "normalize": "z_score",
+                    "output_format": "npz",
+                    "lb_strategy": "least_connections",
+                },
+            )
+        assert resp.status_code == 200
+        assert called_urls == [
+            "http://worker1:8000/map-chunk",
+            "http://worker2:8000/map-chunk",
+            "http://worker2:8000/finalize-chunk",
+        ]
+        # Worker 1 must remain healthy despite returning 503
+        assert asyncio.run(gateway._load_balancer.get_unhealthy_workers()) == []
+
+    # Case 2: Every worker overloaded -> Gateway returns 503 (not 502) and blacklists nobody
+    busy_resp = MagicMock()
+    busy_resp.status_code = 503
+    busy_resp.json.return_value = {"detail": "Worker cache full. Retry later."}
+    busy_resp.text = "Worker cache full. Retry later."
+    mock_post.reset_mock()
+    mock_post.side_effect = httpx.HTTPStatusError("503", request=MagicMock(), response=busy_resp)
+
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp_all_busy = live_client.post(
+                "/process",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={
+                    "filter_type": "sobel",
+                    "chunks": 1,
+                    "normalize": "z_score",
+                    "output_format": "npz",
+                    "lb_strategy": "least_connections",
+                },
+            )
+        assert resp_all_busy.status_code == 503
+        assert asyncio.run(gateway._load_balancer.get_unhealthy_workers()) == []
+
+
+@patch("httpx.AsyncClient.post", new_callable=AsyncMock)
+def test_gateway_canny_unnormalized_npz_exposes_nms_global_max_only(mock_post):
+    shapes_by_chunk: dict[str, tuple[int, int]] = {}
+
+    async def fake_post(url: str, *args, **kwargs):
+        headers = kwargs["headers"]
+        chunk_id = headers["X-Chunk-ID"]
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+
+        if url.endswith("/map-chunk"):
+            rows = int(headers["X-Row-Count"])
+            cols = int(headers["X-Col-Count"])
+            shapes_by_chunk[chunk_id] = (rows, cols)
+            resp.headers = {"X-Computation-Time-ms": "10.0"}
+            resp.json.return_value = {"count": rows * cols, "mean": 40.0, "m2": float(rows * cols * 400), "min": 0.0, "max": 312.5}
+            return resp
+
+        if url.endswith("/finalize-chunk"):
+            assert headers.get("X-Skip-Canny") == "false"
+            rows, cols = shapes_by_chunk[chunk_id]
+            out = np.zeros((rows, cols), dtype=np.float32)
+            resp.content = out.tobytes()
+            resp.headers = {
+                "X-Computation-Time-ms": "7.0",
+                "X-Row-Count": str(rows),
+                "X-Col-Count": str(cols),
+                "X-Dtype": "float32",
+            }
+            return resp
+
+        raise AssertionError(f"Unexpected endpoint: {url}")
+
+    mock_post.side_effect = fake_post
+
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp = live_client.post(
+                "/process",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={
+                    "filter_type": "canny",
+                    "chunks": 2,
+                    "normalize": "none",
+                    "output_format": "npz",
+                    "lb_strategy": "round_robin",
+                },
+            )
+
+    assert resp.status_code == 200
+    assert mock_post.call_count == 4  # 2 chunks x 2 phases (no hysteresis barrier)
+    with np.load(io.BytesIO(resp.content), allow_pickle=False) as archive:
+        assert "tensor" in archive
+        assert np.isclose(archive["nms_global_max"], 312.5)
+        for misleading_key in ("global_mean", "global_std", "global_min", "global_max"):
+            assert misleading_key not in archive
+
+
+@patch("httpx.AsyncClient.post", new_callable=AsyncMock)
+def test_gateway_canny_hysteresis_tracks_load_balancer_metrics(mock_post):
+    """
+    Guards against duplicate dispatch_canny_hysteresis bypassing _dispatch_sticky:
+    all 3 phases (map -> hysteresis -> finalize) must record worker stats and release connections.
+    """
+    shapes_by_chunk: dict[str, tuple[int, int]] = {}
+
+    async def fake_post(url: str, *args, **kwargs):
+        headers = kwargs["headers"]
+        chunk_id = headers["X-Chunk-ID"]
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+
+        if url.endswith("/map-chunk"):
+            rows = int(headers["X-Row-Count"])
+            cols = int(headers["X-Col-Count"])
+            shapes_by_chunk[chunk_id] = (rows, cols)
+            resp.headers = {"X-Computation-Time-ms": "12.0"}
+            resp.json.return_value = {"count": rows * cols, "mean": 50.0, "m2": float(rows * cols * 100), "min": 0.0, "max": 255.0}
+            return resp
+
+        if url.endswith("/canny-hysteresis-chunk"):
+            resp.headers = {"X-Computation-Time-ms": "6.0"}
+            resp.json.return_value = {"count": 1000, "mean": 25.5, "m2": 5852250.0, "min": 0.0, "max": 255.0}
+            return resp
+
+        if url.endswith("/finalize-chunk"):
+            rows, cols = shapes_by_chunk[chunk_id]
+            out = np.zeros((rows, cols), dtype=np.float32)
+            resp.content = out.tobytes()
+            resp.headers = {
+                "X-Computation-Time-ms": "8.0",
+                "X-Row-Count": str(rows),
+                "X-Col-Count": str(cols),
+                "X-Dtype": "float32",
+            }
+            return resp
+
+        raise AssertionError(f"Unexpected endpoint: {url}")
+
+    mock_post.side_effect = fake_post
+
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp = live_client.post(
+                "/process",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={
+                    "filter_type": "canny",
+                    "chunks": 2,
+                    "normalize": "z_score",
+                    "output_format": "npz",
+                    "lb_strategy": "round_robin",
+                },
+            )
+        assert resp.status_code == 200
+        total_processed = sum(w.total_processed for w in gateway._load_balancer.workers)
+        total_active = sum(w.active_connections for w in gateway._load_balancer.workers)
+        assert total_processed == 6  # 2 chunks x 3 phases (would be 4 if hysteresis bypassed LB)
+        assert total_active == 0
+
+# ---------------------------------------------------------------------------
+# 5. Regression Tests (Medium-Priority Fixes)
+# ---------------------------------------------------------------------------
+
+def test_weighted_lb_probes_all_workers_and_normalizes_by_work_units():
+    async def _run():
+        lb = LoadBalancer(["http://w1:8000", "http://w2:8000", "http://w3:8000"])
+
+        # Sequential low-concurrency traffic must probe every idle unprobed worker
+        # instead of starving w2/w3 after w1 records a fast latency.
+        seen_urls = []
+        for latency in (5.0, 20.0, 40.0):
+            w = await lb.get_worker("weighted")
+            seen_urls.append(w.url)
+            await lb.release_worker(w, latency, succeeded=True, work_units=1.0)
+
+        assert seen_urls == ["http://w1:8000", "http://w2:8000", "http://w3:8000"]
+
+        # Once all workers have been probed, weighted prefers fastest (w1)
+        picked = await lb.get_worker("weighted")
+        assert picked.url == "http://w1:8000"
+        await lb.release_worker(picked, 5.0, succeeded=True, work_units=1.0)
+
+        # Workload normalization: 400ms for 4 MP == 100 ms/MP,
+        # which beats 50ms for 0.1 MP == 500 ms/MP.
+        lb2 = LoadBalancer(["http://fast_big:8000", "http://slow_small:8000"])
+        w_big = await lb2.get_worker("weighted")
+        await lb2.release_worker(w_big, 400.0, succeeded=True, work_units=4.0)
+        w_small = await lb2.get_worker("weighted")
+        await lb2.release_worker(w_small, 50.0, succeeded=True, work_units=0.1)
+
+        assert np.isclose(w_big.avg_latency_ms, 100.0)
+        assert np.isclose(w_small.avg_latency_ms, 500.0)
+        best = await lb2.get_worker("weighted")
+        assert best.url == "http://fast_big:8000"
+        await lb2.release_worker(best, 100.0, succeeded=True, work_units=1.0)
+
+    asyncio.run(_run())
+
+
+def test_gateway_health_endpoint_reflects_cluster_state():
+    with TestClient(app) as live_client:
+        resp = live_client.get("/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "healthy"
+        assert body["healthy_workers"] == body["total_workers"] == len(gateway.WORKER_URLS)
+
+        # Mark one worker unhealthy -> degraded
+        asyncio.run(gateway._load_balancer.mark_unhealthy(gateway._load_balancer.workers[0]))
+        resp_deg = live_client.get("/health")
+        assert resp_deg.status_code == 200
+        assert resp_deg.json()["status"] == "degraded"
+        assert resp_deg.json()["healthy_workers"] == len(gateway.WORKER_URLS) - 1
+
+        # Mark all workers unhealthy -> unhealthy
+        for w in gateway._load_balancer.workers:
+            asyncio.run(gateway._load_balancer.mark_unhealthy(w))
+        resp_down = live_client.get("/health")
+        assert resp_down.status_code == 200
+        assert resp_down.json()["status"] == "unhealthy"
+        assert resp_down.json()["healthy_workers"] == 0
+
+
+def test_gateway_extract_features_rejects_excessive_chunks():
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            # resize_dim=32 allows at most 32 // 16 = 2 chunks
+            resp = live_client.post(
+                "/extract-features",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={"resize_dim": 32, "feature_type": "combined", "chunks": 4, "response_format": "npy"},
+            )
+        assert resp.status_code == 400
+
+# ---------------------------------------------------------------------------
+# 6. Regression Tests (Tier 1 Audit Fixes) & Real ASGI Integration Test
+# ---------------------------------------------------------------------------
+
+def test_worker_cache_byte_limit_and_eviction(monkeypatch):
+    chunk = np.zeros((32, 32), dtype=np.uint8)  # cached float32 = 32*32*4 = 4096 bytes
+    monkeypatch.setattr(worker_module, "MAX_CACHE_BYTES", 5000)
+
+    with TestClient(worker_app) as w_client:
+        hdrs_1 = {
+            "X-Row-Count": "32", "X-Col-Count": "32", "X-Dtype": "uint8",
+            "X-Filter": "sobel", "X-Chunk-ID": "c1", "X-Top-Margin": "0", "X-Bottom-Margin": "0",
+        }
+        assert w_client.post("/map-chunk", content=chunk.tobytes(), headers=hdrs_1).status_code == 200
+
+        # Second 4096-byte chunk would reach 8192 > 5000 -> must reject with 503
+        hdrs_2 = {**hdrs_1, "X-Chunk-ID": "c2"}
+        assert w_client.post("/map-chunk", content=chunk.tobytes(), headers=hdrs_2).status_code == 503
+
+        # Evicting c1 frees memory so c2 immediately succeeds
+        evict = w_client.post("/evict-chunk", headers={"X-Chunk-ID": "c1"})
+        assert evict.status_code == 200 and evict.json()["evicted"] is True
+        assert w_client.post("/map-chunk", content=chunk.tobytes(), headers=hdrs_2).status_code == 200
+
+
+def test_pipeline_filter_count_and_tensor_size_limits(monkeypatch):
+    monkeypatch.setattr(gateway, "MAX_PIPELINE_FILTERS", 3)
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp = live_client.post(
+                "/pipeline",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={"filters": "sobel,laplace,gaussian,sharpen", "mode": "stack", "output_format": "npz"},
+            )
+        assert resp.status_code == 400
+
+    monkeypatch.setattr(worker_module, "MAX_PIPELINE_FILTERS", 2)
+    with TestClient(worker_app) as w_client:
+        resp_w = w_client.post(
+            "/compute-pipeline-chunk",
+            content=np.zeros((16, 16), dtype=np.uint8).tobytes(),
+            headers={
+                "X-Row-Count": "16", "X-Col-Count": "16", "X-Dtype": "uint8",
+                "X-Filters": "sobel,laplace,gaussian", "X-Mode": "stack", "X-Raw-Float": "true",
+            },
+        )
+        assert resp_w.status_code == 400
+
+
+@patch("httpx.AsyncClient.post", new_callable=AsyncMock)
+def test_sticky_404_returns_503_without_leaking_worker_url_and_evicts_on_abort(mock_post):
+    evicted_ids: list[str] = []
+
+    async def fake_post(url: str, *args, **kwargs):
+        headers = kwargs["headers"]
+        if url.endswith("/map-chunk"):
+            rows, cols = int(headers["X-Row-Count"]), int(headers["X-Col-Count"])
+            resp = MagicMock(status_code=200)
+            resp.raise_for_status = MagicMock()
+            resp.headers = {"X-Computation-Time-ms": "5.0"}
+            resp.json.return_value = {
+                "count": rows * cols, "mean": 10.0, "m2": 100.0, "min": 0.0, "max": 20.0,
+            }
+            return resp
+
+        if url.endswith("/finalize-chunk"):
+            miss = MagicMock(status_code=404, text="Cached chunk not found")
+            miss.json.return_value = {"detail": "Cached chunk not found"}
+            raise httpx.HTTPStatusError("404", request=MagicMock(), response=miss)
+
+        if url.endswith("/evict-chunk"):
+            evicted_ids.append(headers["X-Chunk-ID"])
+            resp = MagicMock(status_code=200)
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    mock_post.side_effect = fake_post
+
+    with TestClient(app) as live_client:
+        with open(TEST_IMG, "rb") as f:
+            resp = live_client.post(
+                "/process",
+                files={"file": ("test.jpg", f, "image/jpeg")},
+                data={"filter_type": "sobel", "chunks": 2, "normalize": "z_score", "output_format": "npz"},
+            )
+        assert resp.status_code == 503
+        assert "worker" not in resp.json()["detail"].lower() or "http://" not in resp.json()["detail"]
+        assert len(evicted_ids) == 2
+        assert asyncio.run(gateway._load_balancer.get_unhealthy_workers()) == []
+
+
+def test_real_gateway_to_worker_asgi_integration():
+    """
+    End-to-end integration test with ZERO HTTP mocking: routes Gateway's httpx client
+    directly into the real worker ASGI app to catch any wire-protocol or schema drift.
+    """
+    with TestClient(worker_app):
+        with TestClient(app) as live_client:
+            original_client = gateway._http_client
+            asgi_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=worker_app))
+            gateway._http_client = asgi_client
+            try:
+                with open(TEST_IMG, "rb") as f:
+                    resp = live_client.post(
+                        "/process",
+                        files={"file": ("test.jpg", f, "image/jpeg")},
+                        data={
+                            "filter_type": "canny",
+                            "chunks": 2,
+                            "normalize": "z_score",
+                            "output_format": "npz",
+                            "lb_strategy": "round_robin",
+                        },
+                    )
+                assert resp.status_code == 200
+                with np.load(io.BytesIO(resp.content), allow_pickle=False) as archive:
+                    tensor = archive["tensor"]
+                    assert tensor.shape == (599, 900)
+                    assert tensor.dtype == np.float32
+                    assert np.isclose(tensor.mean(), 0.0, atol=1e-4)
+                    assert np.isclose(tensor.std(), 1.0, atol=1e-4)
+            finally:
+                asyncio.run(asgi_client.aclose())
+                gateway._http_client = original_client

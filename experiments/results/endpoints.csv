@@ -1,0 +1,10 @@
+label,endpoint,mean_s,std_s,payload_kb
+"Fast Path: /process (sobel, jpeg)",/process,0.1838,0.0137,1647.97
+"Fast Path: /process (sobel, npz float32)",/process,3.9428,0.0708,8750.65
+2-Phase MapReduce: /process (sobel + z_score),/process,3.9502,0.052,8825.4
+"2-Phase MapReduce: /process (canny, jpeg)",/process,0.3402,0.0158,2135.17
+3-Phase MapReduce: /process (canny + z_score),/process,0.7627,0.0134,539.76
+Pipeline Sequential: gaussian->sobel (jpeg),/pipeline,0.2228,0.0188,833.55
+Pipeline Stack: 4-ch ML Tensor (.npz),/pipeline,3.7874,0.0461,41246.26
+"Features: /extract-features (combined, npy)",/extract-features,0.0682,0.0112,9.25
+"Features: /extract-features (combined, json)",/extract-features,0.0828,0.0117,44.73
