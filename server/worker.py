@@ -600,9 +600,9 @@ async def evict_chunk(
     """Deletes a specific cached chunk ID on demand to clean up orphaned entries after aborted requests."""
     async with _cache_lock:
         removed = _cache_remove_locked(x_chunk_id) is not None
-    return ({"evicted": removed}
+    return {"evicted": removed}
 
-@app.post("/extract-features-chunk"))
+@app.post("/extract-features-chunk")
 async def extract_features_chunk(
     request: Request,
     x_row_count: int = Header(..., alias="X-Row-Count"),
